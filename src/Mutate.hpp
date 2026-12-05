@@ -96,6 +96,12 @@ struct Snapshot {
 	Stage stages[NUM_STAGES];
 	int start = 1, length = 16, order = 0;  // menu values (start is 1-based)
 	uint32_t seed = 1;
+	// 2.4.0: track 2's window and the lanes. Snapshots saved by 2.3.0 don't
+	// have these, and recalling one leaves track 2 and the lanes alone.
+	bool hasTrack2 = false;
+	int start2 = 1, length2 = 16, order2 = 0;
+	float lanes[2][5][NUM_STAGES] = {};
+	float modValues[4][8] = {};
 };
 
 }  // namespace mpx

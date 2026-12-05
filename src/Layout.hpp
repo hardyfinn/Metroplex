@@ -2,7 +2,7 @@
 #pragma once
 
 namespace layout {
-static const float W = 294.64f;  // 58 HP
+static const float W = 355.6f;  // 70 HP (58 HP up to 2.3.0; the new column is on the right)
 // display window
 static const float DISP_X = 6.0f, DISP_Y = 12.0f, DISP_W = 64.0f, DISP_H = 28.0f;
 // page buttons: two rows of three
@@ -27,4 +27,11 @@ static const float IN_X0 = 12.0f, IN_DX = 13.0f;  // 10 inputs
 static const float OUT_X[4] = {240.0f, 252.0f, 264.0f, 276.0f};
 // Mutate knob, new-seed button, snapshot SAVE and 1-8 (all on the jack row)
 static const float MUTATE_X = 145.0f, SEED_X = 157.0f, SAVE_X = 168.0f, SNAP_X0 = 178.0f, SNAP_DX = 7.2f;
+// 2.4.0 column, right of stage 16
+static const float X2 = 294.64f;                       // where the old panel ended
+static const float PAGE2_X[3] = {306.0f, 324.0f, 342.0f};
+static const float PAGE2_Y[2] = {21.0f, 35.0f};
+static const float LOOP_X = 312.0f, LOOP_Y = 61.0f, LOOP_IN_X = 336.0f;
+static const float STAGE2_DX = 4.6f;                    // track 2 light, right of each stage number
+static const float OUT2_X[4] = {305.0f, 317.0f, 329.0f, 341.0f};  // PITCH 2, GATE 2, OUT A, OUT B
 }  // namespace layout

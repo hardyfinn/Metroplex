@@ -42,7 +42,43 @@ static const Scale SCALES[] = {
 	{"Phrygian dominant", "PhrDom", 7, {0, 1, 4, 5, 7, 8, 10}},
 	{"Octaves only", "Oct", 1, {0}},
 	{"Fifths", "Fifths", 2, {0, 7}},
+	// 2.4.0: the rest of the Metropolix factory list, then its chord shapes.
+	// New scales go on the end so saved patches keep their scale.
+	{"Dorian b2", "Dor b2", 7, {0, 1, 3, 5, 7, 9, 10}},
+	{"Lydian augmented", "LydAug", 7, {0, 2, 4, 6, 8, 9, 11}},
+	{"Lydian dominant", "LydDom", 7, {0, 2, 4, 6, 7, 9, 10}},
+	{"Mixolydian b6", "Mix b6", 7, {0, 2, 4, 5, 7, 8, 10}},
+	{"Aeolian b5", "Aeo b5", 7, {0, 2, 3, 5, 6, 8, 10}},
+	{"Super Locrian", "SupLoc", 7, {0, 1, 3, 4, 6, 8, 10}},
+	{"Locrian nat 6", "Loc n6", 7, {0, 1, 3, 5, 6, 9, 10}},
+	{"Ionian #5", "Ion #5", 7, {0, 2, 4, 5, 8, 9, 11}},
+	{"Dorian #4", "Dor #4", 7, {0, 2, 3, 6, 7, 9, 10}},
+	{"Lydian #2", "Lyd #2", 7, {0, 3, 4, 6, 7, 9, 11}},
+	{"Altered", "Altrd", 7, {0, 1, 3, 4, 6, 8, 9}},
+	{"Whole-half diminished", "WH dim", 8, {0, 2, 3, 5, 6, 8, 9, 11}},
+	{"Half-whole diminished", "HW dim", 8, {0, 1, 3, 4, 6, 7, 9, 10}},
+	{"Bhairav / Arabic", "Bhairv", 7, {0, 1, 4, 5, 7, 8, 11}},
+	{"Hungarian minor", "HunMin", 7, {0, 2, 3, 6, 7, 8, 11}},
+	{"Chinese", "Chinse", 5, {0, 4, 6, 7, 11}},
+	{"In-sen", "In-sen", 5, {0, 1, 5, 7, 10}},
+	{"Kumoi", "Kumoi", 5, {0, 2, 3, 7, 9}},
+	{"Pelog", "Pelog", 5, {0, 1, 3, 7, 8}},
+	{"Chord: major", "Maj", 3, {0, 4, 7}},
+	{"Chord: major 6th", "Maj6", 4, {0, 4, 7, 9}},
+	{"Chord: major 7th", "Maj7", 4, {0, 4, 7, 11}},
+	{"Chord: major 7th b5", "M7b5", 4, {0, 4, 6, 11}},
+	{"Chord: major 7th #5", "M7#5", 4, {0, 4, 8, 11}},
+	{"Chord: dominant 7th", "Dom7", 4, {0, 4, 7, 10}},
+	{"Chord: major 9th", "Maj9", 5, {0, 2, 4, 7, 11}},
+	{"Chord: minor", "Min", 3, {0, 3, 7}},
+	{"Chord: minor 6th", "Min6", 4, {0, 3, 7, 9}},
+	{"Chord: minor 7th", "Min7", 4, {0, 3, 7, 10}},
+	{"Chord: minor 7th b5", "m7b5", 4, {0, 3, 6, 10}},
+	{"Chord: diminished 7th", "Dim7", 4, {0, 3, 6, 9}},
+	{"Chord: minor 9th", "Min9", 5, {0, 2, 3, 7, 10}},
+	{"Chord: minor 11th", "Min11", 6, {0, 2, 3, 5, 7, 10}},
 };
+static const int NUM_SCALES_2_3 = 18;  // how many scales 2.3.0 had (CTRL "Scale" keeps this range)
 static const int NUM_SCALES = sizeof(SCALES) / sizeof(SCALES[0]);
 
 static const char* const NOTE_NAMES[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
@@ -86,10 +122,20 @@ inline int quantizeSemis(const Scale& s, float semis) {
 enum GateType { GATE_REST, GATE_SINGLE, GATE_MULTI, GATE_HOLD, NUM_GATE_TYPES };
 static const char* const GATE_NAMES[NUM_GATE_TYPES] = {"Rest", "Single", "Multi", "Hold"};
 
+// The first eight are the 2.3.0 orders, in the same place so saved patches
+// keep theirs. 2.4.0 adds the rest of the Metropolix list after them.
 enum Order { ORDER_FORWARD, ORDER_REVERSE, ORDER_PENDULUM, ORDER_PINGPONG,
-	ORDER_CONVERGE, ORDER_DIVERGE, ORDER_RANDOM, ORDER_BROWNIAN, NUM_ORDERS };
+	ORDER_CONVERGE, ORDER_DIVERGE, ORDER_RANDOM, ORDER_BROWNIAN,
+	ORDER_ODDEVEN, ORDER_JUMP2, ORDER_JUMP3, ORDER_JUMP4, ORDER_JUMP5, ORDER_HOPSCOTCH,
+	ORDER_ARP3, ORDER_ARP4S2, ORDER_ARP4S1, ORDER_GROWING, ORDER_SHRINKING, ORDER_PEDAL, ORDER_SHUFFLE,
+	NUM_ORDERS };
+static const int NUM_ORDERS_2_3 = 8;
 static const char* const ORDER_NAMES[NUM_ORDERS] = {"Forward", "Reverse", "Pendulum", "Ping-pong",
-	"Converge", "Diverge", "Random", "Brownian"};
+	"Converge", "Diverge", "Random", "Brownian",
+	"Odd/Even", "Jump by 2", "Jump by 3", "Jump by 4", "Jump by 5", "Hopscotch",
+	"Arp 3 shift -1", "Arp 4 shift -2", "Arp 4 shift -1", "Growing", "Shrinking", "Pedal point", "Shuffle"};
+static const char* const ORDER_SHORT[NUM_ORDERS] = {"Fwd", "Rev", "Pend", "PingP", "Conv", "Div", "Rand", "Brown",
+	"OddEv", "Jump2", "Jump3", "Jump4", "Jump5", "Hop", "Arp3", "Arp4-2", "Arp4-1", "Grow", "Shrnk", "Pedal", "Shufl"};
 
 enum SlideType { SLIDE_TEMPO, SLIDE_ANALOG, SLIDE_ACID, NUM_SLIDE_TYPES };
 static const char* const SLIDE_NAMES[NUM_SLIDE_TYPES] = {"Tempo", "Analog", "Acid"};
@@ -118,6 +164,7 @@ struct Settings {
 	int postSemis = 0;        // added after quantizing, chromatic
 	int pulseOffset = 0;      // added to every stage's pulse count
 	int slideType = SLIDE_TEMPO;
+	int direction = 0;        // 2.4.0: 0 = forward, 1 = reverse (mirrors any order)
 };
 
 // What happens on one pulse.
@@ -143,6 +190,9 @@ struct SeqEngine {
 	bool allSkipped = false;
 	bool acidArmed = false;  // Acid: the stage just played had SLIDE on, so glide into the next
 	uint32_t rng = 0x12345678u;
+	// Shuffle: one random order, kept until a reset or a new length
+	int shuffleLen = -1;
+	int shuffle[NUM_STAGES] = {};
 
 	void reset() {
 		stage = -1;
@@ -151,6 +201,7 @@ struct SeqEngine {
 		pulseInStage = 0;
 		stepCount = 0;
 		walk = 0;
+		shuffleLen = -1;
 	}
 
 	uint32_t random() {
@@ -161,10 +212,32 @@ struct SeqEngine {
 		return rng;
 	}
 
+	static int gcd(int a, int b) {
+		while (b) {
+			int t = a % b;
+			a = b;
+			b = t;
+		}
+		return a;
+	}
+
+	static int jumpBy(int order) {
+		return order - ORDER_JUMP2 + 2;
+	}
+
 	static int cycleLength(int order, int len) {
 		switch (order) {
 			case ORDER_PENDULUM: return std::max(1, 2 * len - 2);
 			case ORDER_PINGPONG: return 2 * len;
+			case ORDER_JUMP2: case ORDER_JUMP3: case ORDER_JUMP4: case ORDER_JUMP5:
+				return len / gcd(len, jumpBy(order));
+			case ORDER_HOPSCOTCH: return 2 * len;
+			case ORDER_ARP3: return 3 * len;
+			case ORDER_ARP4S2: return 4 * len;
+			case ORDER_ARP4S1: return 4 * ((len + 1) / 2);
+			case ORDER_GROWING:
+			case ORDER_SHRINKING: return len * (len + 1) / 2;
+			case ORDER_PEDAL: return std::max(1, 2 * (len - 1));
 			default: return len;
 		}
 	}
@@ -180,6 +253,27 @@ struct SeqEngine {
 				int u = len - 1 - t;
 				return (u % 2 == 0) ? u / 2 : len - 1 - u / 2;
 			}
+			case ORDER_ODDEVEN: {
+				int odds = (len + 1) / 2;  // stages 1, 3, 5... (0-based 0, 2, 4...)
+				return (t < odds) ? 2 * t : 2 * (t - odds) + 1;
+			}
+			case ORDER_JUMP2: case ORDER_JUMP3: case ORDER_JUMP4: case ORDER_JUMP5:
+				return (t * jumpBy(order)) % len;
+			case ORDER_HOPSCOTCH: return (t % 2 == 0) ? t / 2 : (t / 2 + 2) % len;
+			case ORDER_ARP3: return (t / 3 + t % 3) % len;
+			case ORDER_ARP4S2: return (t / 4 + t % 4) % len;
+			case ORDER_ARP4S1: return (2 * (t / 4) + t % 4) % len;
+			case ORDER_GROWING: {
+				int g = 1;
+				while (t >= g) { t -= g; g++; }
+				return t;
+			}
+			case ORDER_SHRINKING: {
+				int g = len;
+				while (t >= g && g > 1) { t -= g; g--; }
+				return t;
+			}
+			case ORDER_PEDAL: return (len <= 1 || t % 2 == 0) ? 0 : t / 2 + 1;
 			default: return t;
 		}
 	}
@@ -190,6 +284,7 @@ struct SeqEngine {
 		int t = stepCount % cyc;
 		*endOfCycle = (t == 0);
 		stepCount++;
+		bool rev = s.direction != 0;
 		if (s.order == ORDER_RANDOM)
 			return physical(s, (int)(random() % (uint32_t)len));
 		if (s.order == ORDER_BROWNIAN) {
@@ -201,9 +296,23 @@ struct SeqEngine {
 				walk = 0;
 			}
 			walk = floorMod(walk, len);
-			return physical(s, walk);
+			return physical(s, rev ? len - 1 - walk : walk);
 		}
-		return physical(s, orderedStage(s.order, len, t));
+		if (s.order == ORDER_SHUFFLE) {
+			if (shuffleLen != len) {
+				for (int i = 0; i < len; i++)
+					shuffle[i] = i;
+				for (int i = len - 1; i > 0; i--) {
+					int j = (int)(random() % (uint32_t)(i + 1));
+					std::swap(shuffle[i], shuffle[j]);
+				}
+				shuffleLen = len;
+			}
+			int j = shuffle[t];
+			return physical(s, rev ? len - 1 - j : j);
+		}
+		int j = orderedStage(s.order, len, t);
+		return physical(s, rev ? len - 1 - j : j);
 	}
 
 	// Position j in the window (0 = the start stage) to a stage number.
@@ -246,23 +355,9 @@ struct SeqEngine {
 		return std::min(std::max(st.pulses + s.pulseOffset, 1), 8);
 	}
 
-	// Called once per (divided) clock pulse.
-	PulseEvent pulse(const Stage* stages, const Settings& s) {
-		PulseEvent ev;
-		bool advance = (stage < 0);
-		if (!advance) {
-			int pulses = effectivePulses(stages[stage], s);
-			if (pulseInStage >= pulses)
-				advance = true;
-		}
-		bool silent = false;
-		if (advance) {
-			stage = nextPlayable(stages, s, &ev.endOfCycle, &silent);
-			pulseInStage = 0;
-			ev.newStage = true;
-			allSkipped = silent;
-		}
-		silent = allSkipped;
+	// Gate, slide and tie for one pulse of a known stage. Shared by the normal
+	// sequence and by Loopy.
+	void fillEvent(PulseEvent& ev, const Stage* stages, const Settings& s, bool silent) {
 		const Stage& st = stages[stage];
 		ev.stage = stage;
 		ev.pulseIndex = pulseInStage;
@@ -298,6 +393,26 @@ struct SeqEngine {
 			ev.tie = false;
 		}
 		pulseInStage++;
+	}
+
+	// Called once per (divided) clock pulse.
+	PulseEvent pulse(const Stage* stages, const Settings& s) {
+		PulseEvent ev;
+		bool advance = (stage < 0);
+		if (!advance) {
+			int pulses = effectivePulses(stages[stage], s);
+			if (pulseInStage >= pulses)
+				advance = true;
+		}
+		bool silent = false;
+		if (advance) {
+			stage = nextPlayable(stages, s, &ev.endOfCycle, &silent);
+			pulseInStage = 0;
+			ev.newStage = true;
+			allSkipped = silent;
+		}
+		silent = allSkipped;
+		fillEvent(ev, stages, s, silent);
 		return ev;
 	}
 

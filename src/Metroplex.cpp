@@ -1,7 +1,8 @@
-// Metroplex: a 16-stage pulse-count sequencer with a menu display, four
-// assignable CTRL knobs, Mutate and snapshots.
+// Metroplex: a 16-stage, two-track pulse-count sequencer with a menu display,
+// four assignable CTRL knobs, Mutate and snapshots. The sequencing itself is
+// in Core.hpp (no Rack code), so the tests can run it.
 #include "plugin.hpp"
-#include "Program.hpp"
+#include "Core.hpp"
 #include "Mutate.hpp"
 #include "Layout.hpp"
 
@@ -9,8 +10,13 @@ using namespace mpx;
 
 static const int NUM_PAGE_BUTTONS = 6;  // HOME CLOCK SEQ SCALE SLIDE MUTATE
 static const char* const PAGE_BUTTON_NAMES[NUM_PAGE_BUTTONS] = {"Home", "Clock", "Sequence", "Scale", "Slide", "Mutate"};
+static const int NUM_PAGE2_BUTTONS = 6;  // 2.4.0: TRK 2, LANE, ACCUM, LOOPY, MOD, OUT
+static const char* const PAGE2_BUTTON_NAMES[NUM_PAGE2_BUTTONS] = {"Track 2", "Lanes", "Accumulator", "Loopy", "MOD lanes", "OUT A/B"};
+static const int NUM_FIELDS_NEW = NUM_FIELDS - NUM_FIELDS_2_3;
+static const int NUM_LANE_PARAMS = NUM_TRACKS * NUM_LANES * NUM_STAGES;
 
-struct Metroplex : Module {
+struct Metroplex : Module, CoreHost {
+	// 2.3.0 ids first, in their 2.3.0 order. 2.4.0 ids are added after them.
 	enum ParamId {
 		ENUMS(PITCH_PARAM, NUM_STAGES),
 		ENUMS(PULSES_PARAM, NUM_STAGES),
@@ -22,7 +28,7 @@ struct Metroplex : Module {
 		ENUMS(CTRL_PAGE_PARAM, 2),
 		ENUMS(PAGE_PARAM, NUM_PAGE_BUTTONS),
 		RUN_PARAM,
-		ENUMS(FIELD_PARAM, NUM_FIELDS),
+		ENUMS(FIELD_PARAM, NUM_FIELDS_2_3),
 		ALL_PULSES_PARAM,
 		ENUMS(SKIP_PARAM, NUM_STAGES),
 		ENUMS(CTRL34_DEST_PARAM, 2),
@@ -34,6 +40,13 @@ struct Metroplex : Module {
 		NEW_SEED_PARAM,
 		SAVE_PARAM,
 		ENUMS(SNAP_PARAM, NUM_SNAPSHOTS),
+		// ---- 2.4.0
+		ENUMS(FIELD2_PARAM, NUM_FIELDS_NEW),
+		ENUMS(LANE_PARAM, NUM_LANE_PARAMS),        // [track][lane][stage]
+		ENUMS(MODV_PARAM, NUM_MODS * MOD_STEPS),   // [lane][step]
+		ENUMS(CTRL_TRACK_PARAM, NUM_CTRLS),
+		LOOP_PARAM,
+		ENUMS(PAGE2_PARAM, NUM_PAGE2_BUTTONS),
 		PARAMS_LEN
 	};
 	enum InputId {
@@ -45,6 +58,7 @@ struct Metroplex : Module {
 		ENUMS(CTRL_CV_INPUT, 2),
 		ENUMS(CTRL34_CV_INPUT, 2),
 		SNAP_INPUT,
+		LOOP_INPUT,  // 2.4.0
 		INPUTS_LEN
 	};
 	enum OutputId {
@@ -52,6 +66,10 @@ struct Metroplex : Module {
 		EOC_OUTPUT,
 		GATE_OUTPUT,
 		PITCH_OUTPUT,
+		PITCH2_OUTPUT,  // 2.4.0
+		GATE2_OUTPUT,
+		OUTA_OUTPUT,
+		OUTB_OUTPUT,
 		OUTPUTS_LEN
 	};
 	enum LightId {
@@ -67,13 +85,14 @@ struct Metroplex : Module {
 		ENUMS(SNAP_LIGHT, NUM_SNAPSHOTS),
 		SAVE_LIGHT,
 		SEED_LIGHT,
+		ENUMS(PAGE2_LIGHT, NUM_PAGE2_BUTTONS),
+		LOOP_LIGHT,
+		ENUMS(STAGE2_LIGHT, NUM_STAGES),
 		LIGHTS_LEN
 	};
 
-	SeqEngine seq;
+	Core core;
 	Stage baseStages[NUM_STAGES];  // as set on the panel
-	Stage stages[NUM_STAGES];      // after Mutate: what plays
-	Effective eff;
 	MutateSettings mut;
 
 	// Mutate seed and snapshots (saved with the patch)
@@ -86,36 +105,53 @@ struct Metroplex : Module {
 	bool saveArmed = false;  // SAVE pressed: the next snapshot button stores
 	dsp::SchmittTrigger seedTrigger;
 	float seedLight = 0.f;
+	// snapshot chain
+	int chainLink = -1, chainCount = 0;
+	bool running = true;
 
 	// display state (written by the UI and by the page buttons)
 	int page = PAGE_HOME;
-	int selected = 0;  // row on the current page
+	int selected = 0;  // row on the current page (the stage, on the LANE page)
+	int laneView = 0;  // LANE page: which lane (0-9 = track lanes, 10-13 = MOD lanes)
 
 	// clock
 	dsp::SchmittTrigger clockTrigger, resetTrigger, runTrigger;
-	dsp::BooleanTrigger pageTrigger[NUM_PAGE_BUTTONS], ctrlPageTrigger[NUM_CTRLS];
-	float phase = 0.f;              // internal clock
-	float samplesSinceEdge = 0.f;   // external clock period measuring
-	float edgePeriod = 0.125f;      // seconds between raw clock edges
-	int divCount = 0;
-	bool externalClock = false;
-	float measuredBpm = 0.f;
-
-	// output state
-	int curStage = -1;
+	dsp::BooleanTrigger pageTrigger[NUM_PAGE_BUTTONS], page2Trigger[NUM_PAGE2_BUTTONS], ctrlPageTrigger[NUM_CTRLS];
 	int lastAllPulses = -1;  // -1 until the first process(), so loading a patch keeps its stage values
-	bool havePrev = false;
-	float pitchOut = 0.f;
-	bool sliding = false;
-	float slideRate = 0.f;   // volts per second
-	float gateLeft = 0.f, gapLeft = 0.f;
-	bool legato = false;     // Acid: the next gate continues the current one
-	dsp::PulseGenerator eocPulse;
-	float clockOutLeft = 0.f;
-	float clockLight = 0.f;
 	float clockBlink = 0.f;
 
 	dsp::ClockDivider lightDivider;
+
+	// ---- param ids for fields, lanes and CTRLs
+
+	static int fieldParamId(int f) {
+		return f < NUM_FIELDS_2_3 ? FIELD_PARAM + f : FIELD2_PARAM + (f - NUM_FIELDS_2_3);
+	}
+	static int laneParamId(int t, int lane, int stage) {
+		return LANE_PARAM + (t * NUM_LANES + lane) * NUM_STAGES + stage;
+	}
+	static int modParamId(int m, int step) {
+		return MODV_PARAM + m * MOD_STEPS + step;
+	}
+	// A lane view (LANE page) and step to its param.
+	static int laneViewParam(int view, int i) {
+		if (view < NUM_LANES * NUM_TRACKS)
+			return laneParamId(view / NUM_LANES, view % NUM_LANES, i);
+		return modParamId(view - NUM_LANES * NUM_TRACKS, i);
+	}
+	static int laneViewSteps(int view) {
+		return view < NUM_LANES * NUM_TRACKS ? NUM_STAGES : MOD_STEPS;
+	}
+	static std::string laneViewName(int view) {
+		if (view < NUM_LANES * NUM_TRACKS)
+			return string::f("%s %d", LANES[view % NUM_LANES].shortName, view / NUM_LANES + 1);
+		return string::f("MOD %d", view - NUM_LANES * NUM_TRACKS + 1);
+	}
+	static LaneInfo laneViewInfo(int view) {
+		if (view < NUM_LANES * NUM_TRACKS)
+			return LANES[view % NUM_LANES];
+		return LaneInfo{"MOD", "MOD", -5.f, 5.f, 0.f, 0.1f};
+	}
 
 	Metroplex() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -141,28 +177,53 @@ struct Metroplex : Module {
 			// attenuverter: noon = CV off, right = normal, left = inverted
 			configParam(attId(k), -1.f, 1.f, 1.f, string::f("CTRL %d CV amount (noon = off, left = inverted)", k + 1), "%", 0.f, 100.f);
 			configInput(cvId(k), string::f("CTRL %d CV (+-5 V moves the whole knob, scaled by CV amount)", k + 1));
+			auto* tq = configSwitch(CTRL_TRACK_PARAM + k, 0.f, 2.f, 0.f, string::f("CTRL %d track", k + 1), {"Track 1", "Track 2", "Both"});
+			tq->randomizeEnabled = false;
 		}
 		for (int b = 0; b < NUM_PAGE_BUTTONS; b++)
 			configButton(PAGE_PARAM + b, std::string(PAGE_BUTTON_NAMES[b]) + " page (press again for the next row)");
+		for (int b = 0; b < NUM_PAGE2_BUTTONS; b++)
+			configButton(PAGE2_PARAM + b, std::string(PAGE2_BUTTON_NAMES[b]) + " page (press again for the next " +
+				(b == 1 ? "lane)" : "row)"));
 		configSwitch(RUN_PARAM, 0.f, 1.f, 1.f, "Run", {"Stopped", "Running"});
 		for (int f = 0; f < NUM_FIELDS; f++) {
 			const FieldInfo& fi = FIELDS[f];
+			ParamQuantity* q;
 			if (fieldIsNamed(f)) {
 				std::vector<std::string> names;
 				for (int v = fi.min; v <= fi.max; v++)
 					names.push_back(fieldText(f, v));
-				configSwitch(FIELD_PARAM + f, fi.min, fi.max, fi.def, fi.name, names);
+				q = configSwitch(fieldParamId(f), fi.min, fi.max, fi.def, fi.name, names);
 			}
 			else {
-				configParam(FIELD_PARAM + f, fi.min, fi.max, fi.def, fi.name, fi.unit)->snapEnabled = true;
+				q = configParam(fieldParamId(f), fi.min, fi.max, fi.def, fi.name, fi.unit);
+				q->snapEnabled = true;
 			}
+			if (f >= NUM_FIELDS_2_3)
+				q->randomizeEnabled = false;  // Rack's Randomize leaves the 2.4.0 settings alone
 		}
+		for (int t = 0; t < NUM_TRACKS; t++)
+			for (int l = 0; l < NUM_LANES; l++)
+				for (int i = 0; i < NUM_STAGES; i++) {
+					const LaneInfo& li = LANES[l];
+					auto* q = configParam(laneParamId(t, l, i), li.min, li.max, li.def,
+						string::f("T%d stage %d %s", t + 1, i + 1, li.name));
+					q->snapEnabled = (li.step >= 1.f);
+					q->randomizeEnabled = false;
+				}
+		for (int m = 0; m < NUM_MODS; m++)
+			for (int j = 0; j < MOD_STEPS; j++) {
+				auto* q = configParam(modParamId(m, j), -5.f, 5.f, 0.f, string::f("MOD %d step %d", m + 1, j + 1), " V");
+				q->randomizeEnabled = false;
+			}
+		configSwitch(LOOP_PARAM, 0.f, 1.f, 0.f, "Loopy", {"Off", "On"})->randomizeEnabled = false;
 		configInput(CLOCK_INPUT, "Clock (unpatched = internal clock, 4 pulses per beat)");
 		configInput(RESET_INPUT, "Reset");
 		configInput(RUN_INPUT, "Run toggle");
 		configInput(TRANSPOSE_INPUT, "Transpose (1 V/oct, before the scale)");
 		configInput(SEED_INPUT, "New seed (trigger)");
 		configInput(SNAP_INPUT, "Snapshot select (0-7 V picks 1-8)");
+		configInput(LOOP_INPUT, "Loopy (high = loop)");
 		configParam(MUTATE_PARAM, 0.f, 1.f, 0.f, "Mutate (left = as programmed)", "%", 0.f, 100.f);
 		configButton(NEW_SEED_PARAM, "New seed");
 		configButton(SAVE_PARAM, "Save (press, then press a snapshot button)");
@@ -172,14 +233,12 @@ struct Metroplex : Module {
 		configOutput(EOC_OUTPUT, "End of cycle");
 		configOutput(GATE_OUTPUT, "Gate");
 		configOutput(PITCH_OUTPUT, "Pitch (1 V/oct)");
+		configOutput(PITCH2_OUTPUT, "Track 2 pitch (1 V/oct)");
+		configOutput(GATE2_OUTPUT, "Track 2 gate");
+		configOutput(OUTA_OUTPUT, "OUT A (source set on the OUT page)");
+		configOutput(OUTB_OUTPUT, "OUT B (source set on the OUT page)");
 		configParam(ALL_PULSES_PARAM, 1.f, 8.f, 1.f, "All pulses (sets every stage's pulse count)")->snapEnabled = true;
 		lightDivider.setDivision(64);
-		int prog[NUM_FIELDS];
-		for (int f = 0; f < NUM_FIELDS; f++)
-			prog[f] = FIELDS[f].def;
-		int dest[2] = {DEST_NONE, DEST_NONE};
-		float amt[2] = {0.5f, 0.5f};
-		computeEffective(prog, dest, amt, 0.f, &eff);
 	}
 
 	// ---- tooltips that show what the knob is doing
@@ -191,7 +250,7 @@ struct Metroplex : Module {
 				return ParamQuantity::getDisplayValueString();
 			int i = paramId - PITCH_PARAM;
 			char buf[16];
-			noteName(SeqEngine::stageVolts(m->stages[i], m->eff.eng), buf, sizeof buf);
+			noteName(SeqEngine::stageVolts(m->core.tracks[0].st[i], m->core.eff.eng), buf, sizeof buf);
 			return buf;
 		}
 	};
@@ -233,6 +292,10 @@ struct Metroplex : Module {
 		return clamp((int)std::round(params[destParamId(k)].getValue()), 0, NUM_DESTS - 1);
 	}
 
+	int ctrlTrack(int k) {
+		return clamp((int)std::round(params[CTRL_TRACK_PARAM + k].getValue()), 0, 2);
+	}
+
 	float ctrlAmountNow(int k) {
 		return ctrlAmount(params[knobId(k)].getValue(), inputs[cvId(k)].getVoltage() * params[attId(k)].getValue());
 	}
@@ -242,14 +305,16 @@ struct Metroplex : Module {
 		const DestInfo& di = DESTS[d];
 		float a = ctrlAmountNow(k);
 		switch (di.kind) {
-			case DEST_KIND_DIRECT: return fieldText(di.field, directValue(di.field, a));
+			case DEST_KIND_DIRECT: return fieldText(di.field, destDirectValue(d, a));
 			case DEST_KIND_OFFSET: {
 				int v = offsetValue(di.range, a);
-				const char* unit = (d == DEST_OCTAVE) ? " oct" : (d == DEST_PULSES) ? " pulses" : " semis";
+				const char* unit = (d == DEST_OCTAVE) ? " oct" : (d == DEST_PULSES) ? " pulses" : (d == DEST_PROB) ? "%" :
+					(d == DEST_RATCH) ? " ratchets" : (d == DEST_LOOP_OFFSET) ? " stages" : " semis";
 				return string::f("%+d%s", v, unit);
 			}
 			case DEST_KIND_MUTATE: return string::f("%+d%%", (int)std::lround((a - 0.5f) * 200.f));
 			case DEST_KIND_SNAPSHOT: return string::f("Snapshot %d", std::min((int)(a * 8.f), 7) + 1);
+			case DEST_KIND_GATE: return a > 0.5f ? "On" : "Off";
 			default: return string::f("%d%%", (int)std::round(a * 100.f));
 		}
 	}
@@ -258,30 +323,46 @@ struct Metroplex : Module {
 
 	int pageRows() {
 		if (isCtrlPage(page))
-			return 1;
+			return 2;
+		if (page == PAGE_LANE)
+			return laneViewSteps(laneView);
 		return PAGES[page].count;
 	}
 
 	// The param that the selected row edits, or -1.
 	int selectedParam() {
-		if (isCtrlPage(page))
-			return destParamId(page - PAGE_CTRL1);
+		if (isCtrlPage(page)) {
+			int k = page - PAGE_CTRL1;
+			return selected == 1 ? CTRL_TRACK_PARAM + k : destParamId(k);
+		}
+		if (page == PAGE_LANE)
+			return laneViewParam(laneView, clamp(selected, 0, laneViewSteps(laneView) - 1));
 		if (PAGES[page].count == 0)
 			return -1;
 		int f = PAGES[page].fields[clamp(selected, 0, PAGES[page].count - 1)];
-		return FIELD_PARAM + f;
+		return fieldParamId(f);
 	}
 
-	// Which CTRL knob (1 or 2) owns a field param right now, 0 if none.
+	// Which CTRL knob owns a field param right now, 0 if none.
 	int paramOwner(int paramId) {
-		int f = paramId - FIELD_PARAM;
-		if (f < 0 || f >= NUM_FIELDS)
-			return 0;
-		return eff.owner[f];
+		for (int f = 0; f < NUM_FIELDS; f++)
+			if (fieldParamId(f) == paramId)
+				return core.eff.owner[f];
+		return 0;
+	}
+
+	bool isLaneParam(int pid) {
+		return pid >= LANE_PARAM && pid < MODV_PARAM + NUM_MODS * MOD_STEPS;
 	}
 
 	void goToPage(int p) {
 		if (p == page) {
+			if (p == PAGE_LANE) {
+				// pressing LANE again moves to the next lane
+				laneView = (laneView + 1) % NUM_LANE_VIEWS;
+				selected = clamp(selected, 0, laneViewSteps(laneView) - 1);
+				return;
+			}
 			int rows = pageRows();
 			selected = rows > 0 ? (selected + 1) % rows : 0;
 		}
@@ -301,14 +382,15 @@ struct Metroplex : Module {
 		Module::onReset(e);
 		page = PAGE_HOME;
 		selected = 0;
-		seq.reset();
-		curStage = -1;
-		havePrev = false;
+		laneView = 0;
+		core.reset();
+		chainLink = -1;
 	}
 
 	json_t* dataToJson() override {
 		json_t* root = json_object();
 		json_object_set_new(root, "page", json_integer(page));
+		json_object_set_new(root, "laneView", json_integer(laneView));
 		json_object_set_new(root, "seed", json_integer(seed));
 		json_object_set_new(root, "snapshot", json_integer(curSnap));
 		json_t* arr = json_array();
@@ -334,6 +416,22 @@ struct Metroplex : Module {
 					json_array_append_new(st, a);
 				}
 				json_object_set_new(o, "stages", st);
+				if (sn.hasTrack2) {
+					json_object_set_new(o, "start2", json_integer(sn.start2));
+					json_object_set_new(o, "length2", json_integer(sn.length2));
+					json_object_set_new(o, "order2", json_integer(sn.order2));
+					json_t* ln = json_array();
+					for (int t = 0; t < NUM_TRACKS; t++)
+						for (int l = 0; l < NUM_LANES; l++)
+							for (int i = 0; i < NUM_STAGES; i++)
+								json_array_append_new(ln, json_real(sn.lanes[t][l][i]));
+					json_object_set_new(o, "lanes", ln);
+					json_t* mv = json_array();
+					for (int m = 0; m < NUM_MODS; m++)
+						for (int s = 0; s < MOD_STEPS; s++)
+							json_array_append_new(mv, json_real(sn.modValues[m][s]));
+					json_object_set_new(o, "mods", mv);
+				}
 			}
 			json_array_append_new(arr, o);
 		}
@@ -346,6 +444,9 @@ struct Metroplex : Module {
 		if (p)
 			page = clamp((int)json_integer_value(p), 0, NUM_PAGES - 1);
 		selected = 0;
+		json_t* lv = json_object_get(root, "laneView");
+		if (lv)
+			laneView = clamp((int)json_integer_value(lv), 0, NUM_LANE_VIEWS - 1);
 		json_t* sd = json_object_get(root, "seed");
 		if (sd)
 			seed = (uint32_t)json_integer_value(sd);
@@ -377,6 +478,22 @@ struct Metroplex : Module {
 					g.mutable_ = json_integer_value(json_array_get(a, 4)) != 0;
 					g.skip = json_integer_value(json_array_get(a, 5)) != 0;
 				}
+				json_t* ln = json_object_get(o, "lanes");
+				if (ln && json_array_size(ln) == (size_t)(NUM_TRACKS * NUM_LANES * NUM_STAGES)) {
+					sn.hasTrack2 = true;
+					sn.start2 = clamp((int)json_integer_value(json_object_get(o, "start2")), 1, 16);
+					sn.length2 = clamp((int)json_integer_value(json_object_get(o, "length2")), 1, 16);
+					sn.order2 = clamp((int)json_integer_value(json_object_get(o, "order2")), 0, NUM_ORDERS - 1);
+					int n = 0;
+					for (int t = 0; t < NUM_TRACKS; t++)
+						for (int l = 0; l < NUM_LANES; l++)
+							for (int i = 0; i < NUM_STAGES; i++)
+								sn.lanes[t][l][i] = clamp((float)json_number_value(json_array_get(ln, n++)), LANES[l].min, LANES[l].max);
+					json_t* mv = json_object_get(o, "mods");
+					for (int m = 0; m < NUM_MODS; m++)
+						for (int s = 0; s < MOD_STEPS; s++)
+							sn.modValues[m][s] = mv ? clamp((float)json_number_value(json_array_get(mv, m * MOD_STEPS + s)), -5.f, 5.f) : 0.f;
+				}
 			}
 		}
 		pendingSnap = -1;
@@ -389,10 +506,21 @@ struct Metroplex : Module {
 		sn.used = true;
 		for (int i = 0; i < NUM_STAGES; i++)
 			sn.stages[i] = baseStages[i];
-		sn.start = (int)std::round(params[FIELD_PARAM + F_START].getValue());
-		sn.length = (int)std::round(params[FIELD_PARAM + F_LENGTH].getValue());
-		sn.order = (int)std::round(params[FIELD_PARAM + F_ORDER].getValue());
+		sn.start = (int)std::round(params[fieldParamId(F_START)].getValue());
+		sn.length = (int)std::round(params[fieldParamId(F_LENGTH)].getValue());
+		sn.order = (int)std::round(params[fieldParamId(F_ORDER)].getValue());
 		sn.seed = seed;
+		sn.hasTrack2 = true;
+		sn.start2 = (int)std::round(params[fieldParamId(F2_START)].getValue());
+		sn.length2 = (int)std::round(params[fieldParamId(F2_LENGTH)].getValue());
+		sn.order2 = (int)std::round(params[fieldParamId(F2_ORDER)].getValue());
+		for (int t = 0; t < NUM_TRACKS; t++)
+			for (int l = 0; l < NUM_LANES; l++)
+				for (int i = 0; i < NUM_STAGES; i++)
+					sn.lanes[t][l][i] = params[laneParamId(t, l, i)].getValue();
+		for (int m = 0; m < NUM_MODS; m++)
+			for (int s = 0; s < MOD_STEPS; s++)
+				sn.modValues[m][s] = params[modParamId(m, s)].getValue();
 		curSnap = j;
 		pendingSnap = -1;
 	}
@@ -412,18 +540,68 @@ struct Metroplex : Module {
 			params[MUTABLE_PARAM + i].setValue(g.mutable_ ? 1.f : 0.f);
 			params[SKIP_PARAM + i].setValue(g.skip ? 1.f : 0.f);
 		}
-		params[FIELD_PARAM + F_START].setValue((float)sn.start);
-		params[FIELD_PARAM + F_LENGTH].setValue((float)sn.length);
-		params[FIELD_PARAM + F_ORDER].setValue((float)sn.order);
+		params[fieldParamId(F_START)].setValue((float)sn.start);
+		params[fieldParamId(F_LENGTH)].setValue((float)sn.length);
+		params[fieldParamId(F_ORDER)].setValue((float)sn.order);
+		if (sn.hasTrack2) {
+			params[fieldParamId(F2_START)].setValue((float)sn.start2);
+			params[fieldParamId(F2_LENGTH)].setValue((float)sn.length2);
+			params[fieldParamId(F2_ORDER)].setValue((float)sn.order2);
+			for (int t = 0; t < NUM_TRACKS; t++)
+				for (int l = 0; l < NUM_LANES; l++)
+					for (int i = 0; i < NUM_STAGES; i++)
+						params[laneParamId(t, l, i)].setValue(sn.lanes[t][l][i]);
+			for (int m = 0; m < NUM_MODS; m++)
+				for (int s = 0; s < MOD_STEPS; s++)
+					params[modParamId(m, s)].setValue(sn.modValues[m][s]);
+		}
 		seed = sn.seed;
 		readStages();
 	}
 
 	void requestSnapshot(int j, bool running) {
-		if (eff.value[F_SNAP_MODE] == 0 || !running)
+		if (core.eff.value[F_SNAP_MODE] == 0 || !running)
 			recallSnapshot(j);
 		else
 			pendingSnap = j;
+	}
+
+	// Track 1 is about to play a pulse: a waiting snapshot or the chain lands
+	// on the first stage of a new cycle.
+	bool beforeTrack1Pulse(bool startsCycle) override {
+		if (!startsCycle)
+			return false;
+		if (pendingSnap >= 0) {
+			recallSnapshot(pendingSnap);
+			return true;
+		}
+		const int* v = core.eff.value;
+		if (!v[F_CHAIN]) {
+			chainLink = -1;
+			return false;
+		}
+		int next = chainLink;
+		if (chainLink < 0) {
+			next = 0;
+			chainCount = 0;
+		}
+		else {
+			chainCount++;
+			if (chainCount >= v[linkRepField(chainLink)]) {
+				chainCount = 0;
+				next = chainLink + 1;
+				if (next >= NUM_LINKS || v[linkSnapField(next)] == 0)
+					next = 0;
+			}
+		}
+		if (next == chainLink)
+			return false;
+		chainLink = next;
+		int snap = v[linkSnapField(chainLink)] - 1;
+		if (snap < 0)
+			return false;
+		recallSnapshot(snap);
+		return true;
 	}
 
 	void newSeed() {
@@ -434,6 +612,7 @@ struct Metroplex : Module {
 	// ---- audio thread
 
 	void readStages() {
+		const Effective& eff = core.eff;
 		mut.amount = clamp(params[MUTATE_PARAM].getValue() + eff.mutateOffset, 0.f, 1.f);
 		mut.pitchRange = eff.value[F_MUT_PITCH];
 		mut.rhythm = eff.value[F_MUT_RHYTHM] != 0;
@@ -447,65 +626,16 @@ struct Metroplex : Module {
 			s.slide = params[SLIDE_PARAM + i].getValue() > 0.5f;
 			s.mutable_ = params[MUTABLE_PARAM + i].getValue() > 0.5f;
 			s.skip = params[SKIP_PARAM + i].getValue() > 0.5f;
-			stages[i] = mutateStage(s, i, seed, mut);
+			core.stages[i] = mutateStage(s, i, seed, mut);
 		}
-	}
-
-	void startGate(float seconds) {
-		bool tied = legato;
-		legato = false;
-		if (gateLeft > 0.f && gapLeft <= 0.f && !tied) {
-			// already high: drop it for 1 ms so the next module sees a new gate
-			gapLeft = 0.001f;
-		}
-		gateLeft = std::max(seconds, 0.002f);
-	}
-
-	void doReset() {
-		seq.reset();
-		divCount = 0;
-		phase = 0.f;
-		curStage = -1;
-		havePrev = false;
-		sliding = false;
-		legato = false;
-	}
-
-	void playPulse(float pulsePeriod) {
-		const Settings& s = eff.eng;
-		PulseEvent ev = seq.pulse(stages, s);
-		curStage = ev.stage;
-		float target = SeqEngine::stageVolts(stages[curStage], s);
-		float slideAmt = eff.value[F_SLIDE_AMT] / 100.f;
-		if (ev.slide && havePrev && slideAmt > 0.f && target != pitchOut) {
-			float dist = std::fabs(target - pitchOut);
-			if (eff.value[F_SLIDE_TYPE] == SLIDE_TEMPO) {
-				// the same time for every interval: a share of one pulse
-				float t = std::max(slideAmt * pulsePeriod, 1e-4f);
-				slideRate = dist / t;
-			}
-			else {
-				// constant speed: 100% = 2 seconds per octave, so big jumps take longer
-				slideRate = 1.f / std::max(slideAmt * 2.f, 1e-4f);
-			}
-			sliding = true;
-		}
-		else if (ev.newStage) {
-			sliding = false;
-		}
-		float gl = eff.value[F_GATELEN] / 100.f;
-		if (ev.gate) {
-			float len = ev.holdGate ? (ev.stagePulses - 1 + gl) * pulsePeriod : gl * pulsePeriod;
-			if (ev.tie)
-				len = (ev.stagePulses + 0.5f) * pulsePeriod;  // runs past the next pulse
-			startGate(len);
-			legato = ev.tie;
-		}
-		if (ev.endOfCycle && havePrev)
-			eocPulse.trigger(1e-3f);
-		clockOutLeft = std::max(0.5f * pulsePeriod, 0.001f);
-		clockLight = 1.f;
-		havePrev = true;
+		for (int t = 0; t < NUM_TRACKS; t++)
+			for (int l = 0; l < NUM_LANES; l++)
+				for (int i = 0; i < NUM_STAGES; i++)
+					core.lanes[t].v[l][i] = params[laneParamId(t, l, i)].getValue();
+		for (int m = 0; m < NUM_MODS; m++)
+			for (int s = 0; s < MOD_STEPS; s++)
+				core.modValues[m][s] = params[modParamId(m, s)].getValue();
+		core.buildAll();
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -517,23 +647,27 @@ struct Metroplex : Module {
 		}
 		lastAllPulses = allPulses;
 
-		// menu values plus CTRL knobs
-		int prog[NUM_FIELDS];
+		// menu values plus CTRL knobs and MOD lanes
 		for (int f = 0; f < NUM_FIELDS; f++)
-			prog[f] = clamp((int)std::round(params[FIELD_PARAM + f].getValue()), FIELDS[f].min, FIELDS[f].max);
-		int dest[NUM_CTRLS];
-		float amt[NUM_CTRLS];
+			core.prog[f] = clamp((int)std::round(params[fieldParamId(f)].getValue()), FIELDS[f].min, FIELDS[f].max);
+		ModSource src[NUM_CTRLS + NUM_MODS];
 		for (int k = 0; k < NUM_CTRLS; k++) {
-			dest[k] = ctrlDest(k);
-			amt[k] = ctrlAmountNow(k);
+			src[k].dest = ctrlDest(k);
+			src[k].target = ctrlTrack(k);
+			src[k].amount = ctrlAmountNow(k);
 		}
-		computeEffective(prog, dest, amt, inputs[TRANSPOSE_INPUT].getVoltage(), &eff, NUM_CTRLS);
+		int n = NUM_CTRLS + core.modSources(src + NUM_CTRLS);
+		computeEffectiveFull(core.prog, src, n, inputs[TRANSPOSE_INPUT].getVoltage(), &core.eff);
+		core.ctrl1Amount = src[0].amount;
 		readStages();
 
 		// page buttons
 		for (int b = 0; b < NUM_PAGE_BUTTONS; b++)
 			if (pageTrigger[b].process(params[PAGE_PARAM + b].getValue() > 0.f))
 				goToPage(b);
+		for (int b = 0; b < NUM_PAGE2_BUTTONS; b++)
+			if (page2Trigger[b].process(params[PAGE2_PARAM + b].getValue() > 0.f))
+				goToPage(PAGE_TRACK2 + b);
 		for (int k = 0; k < NUM_CTRLS; k++)
 			if (ctrlPageTrigger[k].process(params[pageButtonId(k)].getValue() > 0.f))
 				goToPage(PAGE_CTRL1 + k);
@@ -541,11 +675,13 @@ struct Metroplex : Module {
 		// run
 		if (runTrigger.process(inputs[RUN_INPUT].getVoltage(), 0.1f, 1.f))
 			params[RUN_PARAM].setValue(params[RUN_PARAM].getValue() > 0.5f ? 0.f : 1.f);
-		bool running = params[RUN_PARAM].getValue() > 0.5f;
+		running = params[RUN_PARAM].getValue() > 0.5f;
 
 		// resets
-		if (resetTrigger.process(inputs[RESET_INPUT].getVoltage(), 0.1f, 1.f))
-			doReset();
+		if (resetTrigger.process(inputs[RESET_INPUT].getVoltage(), 0.1f, 1.f)) {
+			core.reset();
+			chainLink = -1;
+		}
 
 		// Mutate seed
 		if (seedButton.process(params[NEW_SEED_PARAM].getValue() > 0.f))
@@ -574,94 +710,43 @@ struct Metroplex : Module {
 		else {
 			lastSnapCv = -1;
 		}
-		if (eff.snapshot >= 0) {
-			if (eff.snapshot != lastCtrlSnap && (lastCtrlSnap >= 0 || eff.snapshot != curSnap))
-				requestSnapshot(eff.snapshot, running);
-			lastCtrlSnap = eff.snapshot;
+		if (core.eff.snapshot >= 0) {
+			if (core.eff.snapshot != lastCtrlSnap && (lastCtrlSnap >= 0 || core.eff.snapshot != curSnap))
+				requestSnapshot(core.eff.snapshot, running);
+			lastCtrlSnap = core.eff.snapshot;
 		}
 		else {
 			lastCtrlSnap = -1;
 		}
 
-		// clock
-		bool edge = false;
-		externalClock = inputs[CLOCK_INPUT].isConnected();
-		if (externalClock) {
-			samplesSinceEdge += 1.f;
-			if (clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f)) {
-				float period = samplesSinceEdge * args.sampleTime;
-				if (period > 0.002f && period < 4.f) {
-					edgePeriod = period;
-					measuredBpm = 60.f / (period * 4.f);
-				}
-				samplesSinceEdge = 0.f;
-				edge = true;
-			}
-		}
-		else {
-			edgePeriod = 60.f / (eff.value[F_TEMPO] * 4.f);
-			if (running) {
-				phase += args.sampleTime / edgePeriod;
-				if (phase >= 1.f) {
-					phase -= 1.f;
-					edge = true;
-				}
-			}
-		}
-		if (edge && running) {
-			int div = std::max(1, eff.value[F_DIV]);
-			if (divCount % div == 0) {
-				// a waiting snapshot lands on the first stage of a new cycle
-				if (pendingSnap >= 0 && seq.nextPulseStartsCycle(stages, eff.eng))
-					recallSnapshot(pendingSnap);
-				playPulse(edgePeriod * div);
-			}
-			divCount = (divCount + 1) % div;
-		}
+		// Loopy: button or LOOP input
+		bool loop = params[LOOP_PARAM].getValue() > 0.5f || inputs[LOOP_INPUT].getVoltage() > 1.f;
+		core.loopRequest[0] = core.loopRequest[1] = loop;
 
-		// pitch: follow the stage live, gliding when a slide is on
-		if (curStage >= 0) {
-			float target = SeqEngine::stageVolts(stages[curStage], eff.eng);
-			if (sliding) {
-				float step = slideRate * args.sampleTime;
-				if (std::fabs(target - pitchOut) <= step) {
-					pitchOut = target;
-					sliding = false;
-				}
-				else {
-					pitchOut += (target > pitchOut) ? step : -step;
-				}
-			}
-			else {
-				pitchOut = target;
-			}
-		}
+		// clock, both tracks, MOD lanes
+		bool extClock = inputs[CLOCK_INPUT].isConnected();
+		bool edge = extClock && clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f);
+		core.process(args.sampleTime, extClock, edge, running, this);
 
-		// gates
-		bool gate = false;
-		if (gapLeft > 0.f) {
-			gapLeft -= args.sampleTime;
-		}
-		else if (gateLeft > 0.f) {
-			gate = true;
-			gateLeft -= args.sampleTime;
-		}
-		bool clockHigh = clockOutLeft > 0.f;
-		if (clockHigh)
-			clockOutLeft -= args.sampleTime;
-
-		outputs[PITCH_OUTPUT].setVoltage(pitchOut);
-		outputs[GATE_OUTPUT].setVoltage(gate ? 10.f : 0.f);
-		outputs[EOC_OUTPUT].setVoltage(eocPulse.process(args.sampleTime) ? 10.f : 0.f);
-		outputs[CLOCK_OUTPUT].setVoltage(clockHigh ? 10.f : 0.f);
+		outputs[PITCH_OUTPUT].setVoltage(core.outPitch[0]);
+		outputs[GATE_OUTPUT].setVoltage(core.outGate[0]);
+		outputs[EOC_OUTPUT].setVoltage(core.outEoc);
+		outputs[CLOCK_OUTPUT].setVoltage(core.outClock);
+		outputs[PITCH2_OUTPUT].setVoltage(core.outPitch[1]);
+		outputs[GATE2_OUTPUT].setVoltage(core.outGate[1]);
+		outputs[OUTA_OUTPUT].setVoltage(core.outA);
+		outputs[OUTB_OUTPUT].setVoltage(core.outB);
 
 		if (lightDivider.process())
 			updateLights(args.sampleTime * lightDivider.getDivision(), running);
 	}
 
 	void updateLights(float dt, bool running) {
+		const Track& t1 = core.tracks[0];
+		const Track& t2 = core.tracks[1];
+		const Stage* stages = core.stages;
 		for (int i = 0; i < NUM_STAGES; i++) {
-			float b = (i == curStage) ? 1.f : (SeqEngine::inWindow(eff.eng, i) ? 0.06f : 0.f);
+			float b = (i == t1.curStage) ? 1.f : (SeqEngine::inWindow(core.eff.eng, i) ? 0.06f : 0.f);
 			lights[STAGE_LIGHT + i].setBrightness(b);
 			float r = 0.f, g = 0.f, bl = 0.f;
 			switch (stages[i].gate) {
@@ -676,14 +761,18 @@ struct Metroplex : Module {
 			lights[SLIDE_LIGHT + i].setBrightness(stages[i].slide ? 1.f : 0.f);
 			lights[MUTABLE_LIGHT + i].setBrightness(baseStages[i].mutable_ ? 1.f : 0.f);
 			lights[SKIP_LIGHT + i].setBrightness(stages[i].skip ? 1.f : 0.f);
+			bool t2used = outputs[PITCH2_OUTPUT].isConnected() || outputs[GATE2_OUTPUT].isConnected();
+			lights[STAGE2_LIGHT + i].setBrightness((t2used && i == t2.curStage) ? 1.f : 0.f);
 		}
 		for (int b = 0; b < NUM_PAGE_BUTTONS; b++)
 			lights[PAGE_LIGHT + b].setBrightness(page == b ? 1.f : 0.f);
+		for (int b = 0; b < NUM_PAGE2_BUTTONS; b++)
+			lights[PAGE2_LIGHT + b].setBrightness(page == PAGE_TRACK2 + b ? 1.f : 0.f);
 		for (int k = 0; k < NUM_CTRLS; k++)
 			lights[CTRL_PAGE_LIGHT + k].setBrightness(page == PAGE_CTRL1 + k ? 1.f : 0.f);
 		lights[RUN_LIGHT].setBrightness(running ? 1.f : 0.f);
-		lights[CLOCK_LIGHT].setBrightness(clockLight);
-		clockLight = std::max(0.f, clockLight - dt * 12.f);
+		lights[CLOCK_LIGHT].setBrightness(core.clockLight);
+		core.clockLight = std::max(0.f, core.clockLight - dt * 12.f);
 		// snapshot lights: bright = current, dim = has something saved, blinking = waiting
 		clockBlink = std::fmod(clockBlink + dt, 0.25f);
 		bool blink = clockBlink < 0.125f;
@@ -696,6 +785,9 @@ struct Metroplex : Module {
 		lights[SAVE_LIGHT].setBrightness(saveArmed ? (blink ? 1.f : 0.3f) : 0.f);
 		lights[SEED_LIGHT].setBrightness(seedLight);
 		seedLight = std::max(0.f, seedLight - dt * 4.f);
+		bool looping = t1.looping || t2.looping;
+		bool wanted = params[LOOP_PARAM].getValue() > 0.5f || inputs[LOOP_INPUT].getVoltage() > 1.f;
+		lights[LOOP_LIGHT].setBrightness(looping ? 1.f : wanted ? (blink ? 0.8f : 0.2f) : 0.f);
 	}
 };
 
@@ -751,6 +843,12 @@ struct EditWidget : OpaqueWidget {
 		if (pid < 0 || module->paramOwner(pid))
 			return;  // a CTRL knob has this one
 		ParamQuantity* q = module->paramQuantities[pid];
+		if (module->isLaneParam(pid)) {
+			float stp = Metroplex::laneViewInfo(module->laneView).step;
+			float v = clamp(std::round(q->getValue() / stp + delta) * stp, q->getMinValue(), q->getMaxValue());
+			q->setValue(v);
+			return;
+		}
 		float v = clamp(std::round(q->getValue()) + delta, q->getMinValue(), q->getMaxValue());
 		q->setValue(v);
 	}
@@ -828,14 +926,15 @@ struct EditWidget : OpaqueWidget {
 		ui::Menu* menu = rack::createMenu();
 		menu->addChild(createMenuLabel("Metroplex menus"));
 		menu->addChild(createIndexSubmenuItem("Page",
-			{"Home", "Clock", "Sequence", "Scale", "Slide", "Mutate", "CTRL 1", "CTRL 2", "CTRL 3", "CTRL 4"},
+			{"Home", "Clock", "Sequence", "Scale", "Slide", "Mutate", "CTRL 1", "CTRL 2", "CTRL 3", "CTRL 4",
+				"Track 2", "Lanes", "Accumulator", "Loopy", "MOD lanes", "OUT A/B"},
 			[=]() { return m->page; },
 			[=](int p) { m->page = p; m->selected = 0; }));
 		appendPageMenu(menu, m, m->page);
 	}
 
 	static void appendFieldItem(ui::Menu* menu, Metroplex* m, int f) {
-		int pid = Metroplex::FIELD_PARAM + f;
+		int pid = Metroplex::fieldParamId(f);
 		ParamQuantity* q = m->paramQuantities[pid];
 		if (fieldIsNamed(f)) {
 			std::vector<std::string> names;
@@ -860,6 +959,10 @@ struct EditWidget : OpaqueWidget {
 			appendDestMenu(menu, m, k);
 			return;
 		}
+		if (page == PAGE_LANE) {
+			appendLaneMenu(menu, m);
+			return;
+		}
 		for (int r = 0; r < PAGES[page].count; r++)
 			appendFieldItem(menu, m, PAGES[page].fields[r]);
 	}
@@ -872,14 +975,112 @@ struct EditWidget : OpaqueWidget {
 		menu->addChild(createIndexSubmenuItem(string::f("CTRL %d destination", k + 1), names,
 			[=]() { return (int)std::round(q->getValue()); },
 			[=](int d) { q->setValue(d); }));
+		ParamQuantity* tq = m->paramQuantities[Metroplex::CTRL_TRACK_PARAM + k];
+		menu->addChild(createIndexSubmenuItem(string::f("CTRL %d track", k + 1), {"Track 1", "Track 2", "Both"},
+			[=]() { return (int)std::round(tq->getValue()); },
+			[=](int t) { tq->setValue(t); }));
+	}
+
+	// LANE page: pick the lane, a slider for every step, and quick fills.
+	static void appendLaneMenu(ui::Menu* menu, Metroplex* m) {
+		std::vector<std::string> names;
+		for (int v = 0; v < NUM_LANE_VIEWS; v++)
+			names.push_back(Metroplex::laneViewName(v));
+		menu->addChild(createIndexSubmenuItem("Lane", names,
+			[=]() { return m->laneView; },
+			[=](int v) { m->laneView = v; m->selected = 0; }));
+		int view = m->laneView;
+		int steps = Metroplex::laneViewSteps(view);
+		LaneInfo li = Metroplex::laneViewInfo(view);
+		menu->addChild(createMenuItem("Reset this lane", "", [=]() {
+			for (int i = 0; i < steps; i++)
+				m->paramQuantities[Metroplex::laneViewParam(view, i)]->setValue(li.def);
+		}));
+		menu->addChild(createMenuItem("Copy the selected step to every step", "", [=]() {
+			float v = m->paramQuantities[Metroplex::laneViewParam(view, clamp(m->selected, 0, steps - 1))]->getValue();
+			for (int i = 0; i < steps; i++)
+				m->paramQuantities[Metroplex::laneViewParam(view, i)]->setValue(v);
+		}));
+		if (view < NUM_LANES * NUM_TRACKS) {
+			int t = view / NUM_LANES, l = view % NUM_LANES;
+			menu->addChild(createMenuItem(string::f("Copy to track %d", 2 - t), "", [=]() {
+				for (int i = 0; i < NUM_STAGES; i++)
+					m->paramQuantities[Metroplex::laneParamId(1 - t, l, i)]->setValue(
+						m->paramQuantities[Metroplex::laneParamId(t, l, i)]->getValue());
+			}));
+		}
+		menu->addChild(new ui::MenuSeparator);
+		for (int i = 0; i < steps; i++) {
+			auto* s = new ui::Slider;
+			s->quantity = m->paramQuantities[Metroplex::laneViewParam(view, i)];
+			s->box.size.x = 220.f;
+			menu->addChild(s);
+		}
 	}
 };
 
 struct Display : EditWidget {
 	std::string fontPath;
+	int scrollTop = 0;   // first row shown on long pages
+	Vec dragPos;
+	bool laneDrag = false;
+
+	static constexpr int MAX_ROWS = 6;
 
 	Display() {
 		fontPath = asset::system("res/fonts/ShareTechMono-Regular.ttf");
+	}
+
+	// LANE page: the bar under a point on the screen.
+	int laneStepAt(float x) {
+		int steps = Metroplex::laneViewSteps(module->laneView);
+		const float pad = 5.f;
+		float colW = (box.size.x - 2 * pad) / steps;
+		return clamp((int)std::floor((x - pad) / colW), 0, steps - 1);
+	}
+
+	void setLaneAt(Vec p) {
+		Metroplex* m = module;
+		int i = laneStepAt(p.x);
+		m->selected = i;
+		LaneInfo li = Metroplex::laneViewInfo(m->laneView);
+		float top = LANE_TOP, bottom = box.size.y - LANE_BOTTOM;
+		float a = clamp((bottom - p.y) / (bottom - top), 0.f, 1.f);
+		float v = li.min + a * (li.max - li.min);
+		v = std::round(v / li.step) * li.step;
+		m->paramQuantities[Metroplex::laneViewParam(m->laneView, i)]->setValue(clamp(v, li.min, li.max));
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (module && module->page == PAGE_LANE && e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
+			dragPos = e.pos;
+			setLaneAt(e.pos);
+			laneDrag = true;
+		}
+		EditWidget::onButton(e);
+	}
+
+	void onDragStart(const DragStartEvent& e) override {
+		if (module && module->page == PAGE_LANE && laneDrag)
+			return;
+		EditWidget::onDragStart(e);
+	}
+
+	void onDragMove(const DragMoveEvent& e) override {
+		if (module && module->page == PAGE_LANE && laneDrag) {
+			dragPos = dragPos.plus(e.mouseDelta.div(getAbsoluteZoom()));
+			setLaneAt(dragPos);
+			return;
+		}
+		EditWidget::onDragMove(e);
+	}
+
+	void onDragEnd(const DragEndEvent& e) override {
+		if (laneDrag) {
+			laneDrag = false;
+			return;
+		}
+		EditWidget::onDragEnd(e);
 	}
 
 	void click(const DragEndEvent& e) override {
@@ -887,11 +1088,15 @@ struct Display : EditWidget {
 		if (!module)
 			return;
 		int rows = module->pageRows();
-		if (module->page == PAGE_HOME || module->page >= PAGE_CTRL1 || rows == 0)
+		if (module->page == PAGE_HOME || module->page == PAGE_LANE || rows == 0)
 			return;
+		if (isCtrlPage(module->page)) {
+			module->selected = (pressPos.y > ROWS_TOP + 12.f && pressPos.y < ROWS_TOP + 24.f) ? 1 : 0;
+			return;
+		}
 		float rowH = rowHeight(rows);
-		int r = (int)std::floor((pressPos.y - ROWS_TOP) / rowH);
-		if (r >= 0 && r < rows)
+		int r = (int)std::floor((pressPos.y - ROWS_TOP) / rowH) + scrollTop;
+		if (r >= scrollTop && r < rows)
 			module->selected = r;
 	}
 
@@ -932,7 +1137,8 @@ struct Display : EditWidget {
 			return;
 		}
 		Metroplex* m = module;
-		const Effective& ef = m->eff;
+		const Core& c = m->core;
+		const Effective& ef = c.eff;
 		const float pad = 5.f;
 
 		// header: page title on the left, clock on the right
@@ -942,23 +1148,29 @@ struct Display : EditWidget {
 			title = string::f("SNAP %d", m->curSnap + 1);
 			if (m->pendingSnap >= 0)
 				title += string::f(">%d", m->pendingSnap + 1);
+			if (m->chainLink >= 0)
+				title += string::f(" CH%d", m->chainLink + 1);
 			int mp = (int)std::lround(m->mut.amount * 100.f);
 			if (mp > 0)
 				title += string::f("  MUT %d%%", mp);
+			if (c.tracks[0].looping || c.tracks[1].looping)
+				title += "  LOOP";
 		}
 		else if (m->page == PAGE_MUTATE) {
 			title = string::f("MUTATE %d%%", (int)std::lround(m->mut.amount * 100.f));
 		}
+		else if (m->page == PAGE_LANE) {
+			title = "LANE " + Metroplex::laneViewName(m->laneView);
+		}
 		text(vg, pad, 11.f, title, AMBER, 10.f);
 		std::string clk;
-		if (m->externalClock)
-			clk = m->measuredBpm > 0.f ? string::f("EXT %.0f", m->measuredBpm) : "EXT";
+		if (c.externalClock)
+			clk = c.measuredBpm > 0.f ? string::f("EXT %.0f", c.measuredBpm) : "EXT";
 		else
 			clk = string::f("%d BPM", ef.value[F_TEMPO]);
 		if (ef.value[F_DIV] > 1)
 			clk += string::f(" /%d", ef.value[F_DIV]);
-		bool running = m->params[Metroplex::RUN_PARAM].getValue() > 0.5f;
-		text(vg, W - pad, 11.f, running ? clk : "STOPPED", running ? CYAN : AMBER_DIM, 9.f, NVG_ALIGN_RIGHT);
+		text(vg, W - pad, 11.f, m->running ? clk : "STOPPED", m->running ? CYAN : AMBER_DIM, 9.f, NVG_ALIGN_RIGHT);
 		nvgBeginPath(vg);
 		nvgMoveTo(vg, pad, 14.f);
 		nvgLineTo(vg, W - pad, 14.f);
@@ -970,56 +1182,69 @@ struct Display : EditWidget {
 			drawHome(vg, m, W, H, pad);
 		else if (isCtrlPage(m->page))
 			drawCtrl(vg, m, m->page - PAGE_CTRL1, W, H, pad);
+		else if (m->page == PAGE_LANE)
+			drawLane(vg, m, W, H, pad);
 		else
 			drawFields(vg, m, W, H, pad);
 		nvgResetScissor(vg);
 	}
 
 	void drawHome(NVGcontext* vg, Metroplex* m, float W, float H, float pad) {
-		const Effective& ef = m->eff;
+		const Core& c = m->core;
+		const Effective& ef = c.eff;
+		const Track& t1 = c.tracks[0];
 		float top = 18.f, bottom = H - 14.f;
 		float colW = (W - 2 * pad) / NUM_STAGES;
 		int len = ef.eng.length;  // for the footer
 		for (int i = 0; i < NUM_STAGES; i++) {
-			const Stage& st = m->stages[i];
+			const Stage& st = t1.st[i];
 			float x = pad + i * colW;
 			float semis = (float)SeqEngine::stageSemis(st, ef.eng);
 			float span = 12.f * std::max(1, ef.eng.range);
 			float h = clamp((semis + 1.f) / (span + 1.f), 0.05f, 1.f) * (bottom - top);
-			bool cur = (i == m->curStage);
+			bool cur = (i == t1.curStage);
 			bool inside = SeqEngine::inWindow(ef.eng, i);
-			NVGcolor c = cur ? CYAN : AMBER;
+			NVGcolor col = cur ? CYAN : AMBER;
 			if (!inside || st.skip)
-				c = nvgRGB(0x2a, 0x22, 0x18);
+				col = nvgRGB(0x2a, 0x22, 0x18);
 			nvgBeginPath(vg);
 			nvgRect(vg, x + 1.f, bottom - h, colW - 2.f, h);
 			if (st.gate == GATE_REST) {
-				nvgStrokeColor(vg, c);
+				nvgStrokeColor(vg, col);
 				nvgStrokeWidth(vg, 0.8f);
 				nvgStroke(vg);
 			}
 			else {
-				nvgFillColor(vg, c);
+				nvgFillColor(vg, col);
 				nvgFill(vg);
 			}
 			// a cyan tick above the bar: Mutate has changed this stage
 			const Stage& b = m->baseStages[i];
-			bool changed = st.degreeOffset != 0 || st.pulses != b.pulses || st.gate != b.gate || st.slide != b.slide || st.skip != b.skip;
+			const Stage& mu = c.stages[i];
+			bool changed = mu.degreeOffset != 0 || mu.pulses != b.pulses || mu.gate != b.gate || mu.slide != b.slide || mu.skip != b.skip;
 			if (changed) {
 				nvgBeginPath(vg);
 				nvgRect(vg, x + 1.f, bottom - h - 2.5f, colW - 2.f, 1.2f);
 				nvgFillColor(vg, CYAN);
 				nvgFill(vg);
 			}
+			// track 2's stage: a small dot under the bar
+			if (i == c.tracks[1].curStage && (m->outputs[Metroplex::PITCH2_OUTPUT].isConnected() || m->outputs[Metroplex::GATE2_OUTPUT].isConnected())) {
+				nvgBeginPath(vg);
+				nvgCircle(vg, x + colW / 2, bottom + 1.6f, 1.1f);
+				nvgFillColor(vg, nvgRGB(0xe4, 0x6f, 0xc8));
+				nvgFill(vg);
+			}
 		}
 		// footer
-		std::string left = string::f("%s %s", NOTE_NAMES[ef.eng.root], SCALES[ef.eng.scale].shortName);
-		std::string mid = string::f("%d-%d %s", ef.eng.start + 1, (ef.eng.start + len - 1) % NUM_STAGES + 1, ORDER_NAMES[ef.eng.order]);
+		std::string left = string::f("%s %s", NOTE_NAMES[floorMod(ef.eng.root, 12)], SCALES[ef.eng.scale].shortName);
+		std::string mid = string::f("%d-%d %s%s", ef.eng.start + 1, (ef.eng.start + len - 1) % NUM_STAGES + 1,
+			ORDER_SHORT[ef.eng.order], ef.eng.direction ? "<" : "");
 		std::string right;
-		if (m->curStage >= 0) {
+		if (t1.curStage >= 0) {
 			char nb[16];
-			noteName(m->pitchOut, nb, sizeof nb);
-			right = string::f("S%d %s", m->curStage + 1, nb);
+			noteName(t1.pitchOut, nb, sizeof nb);
+			right = string::f("S%d %s", t1.curStage + 1, nb);
 		}
 		text(vg, pad, H - 4.f, left, AMBER, 9.f);
 		text(vg, W / 2, H - 4.f, mid, AMBER, 9.f, NVG_ALIGN_CENTER);
@@ -1027,32 +1252,45 @@ struct Display : EditWidget {
 	}
 
 	static constexpr float ROWS_TOP = 17.f;
+	static constexpr float LANE_TOP = 20.f, LANE_BOTTOM = 13.f;
 
 	float rowHeight(int rows) {
-		return std::min(12.f, (box.size.y - ROWS_TOP - 2.f) / std::max(rows, 1));
+		return std::min(12.f, (box.size.y - ROWS_TOP - 2.f) / std::max(std::min(rows, MAX_ROWS), 1));
 	}
 
 	void drawFields(NVGcontext* vg, Metroplex* m, float W, float H, float pad) {
 		const PageInfo& pg = PAGES[m->page];
 		int rows = pg.count;
+		int shown = std::min(rows, MAX_ROWS);
+		// keep the selected row in view
+		int sel = clamp(m->selected, 0, std::max(rows - 1, 0));
+		if (sel < scrollTop)
+			scrollTop = sel;
+		if (sel >= scrollTop + shown)
+			scrollTop = sel - shown + 1;
+		scrollTop = clamp(scrollTop, 0, std::max(rows - shown, 0));
 		float top = ROWS_TOP;
 		float rowH = rowHeight(rows);
 		float fs = std::min(9.5f, rowH * 0.85f);
-		for (int r = 0; r < rows; r++) {
+		for (int k = 0; k < shown; k++) {
+			int r = scrollTop + k;
 			int f = pg.fields[r];
-			float y = top + r * rowH;
-			bool sel = (r == m->selected);
-			int owner = m->eff.owner[f];
-			if (sel) {
+			float y = top + k * rowH;
+			bool selRow = (r == m->selected);
+			int owner = m->core.eff.owner[f];
+			if (selRow) {
 				nvgBeginPath(vg);
 				nvgRect(vg, pad - 2.f, y, W - 2 * pad + 4.f, rowH);
 				nvgFillColor(vg, AMBER);
 				nvgFill(vg);
 			}
-			NVGcolor c = sel ? SCREEN : AMBER;
-			text(vg, pad, y + rowH * 0.78f, FIELDS[f].name, c, fs);
-			std::string v = fieldText(f, m->eff.value[f]);
-			text(vg, W - pad - (owner ? 16.f : 0.f), y + rowH * 0.78f, v, sel ? SCREEN : (owner ? CYAN : AMBER), fs, NVG_ALIGN_RIGHT);
+			NVGcolor c = selRow ? SCREEN : AMBER;
+			std::string name = FIELDS[f].name;
+			if (m->page == PAGE_TRACK2 && name.compare(0, 3, "T2 ") == 0)
+				name = name.substr(3);
+			text(vg, pad, y + rowH * 0.78f, name, c, fs);
+			std::string v = fieldText(f, m->core.eff.value[f]);
+			text(vg, W - pad - (owner ? 16.f : 0.f), y + rowH * 0.78f, v, selRow ? SCREEN : (owner ? CYAN : AMBER), fs, NVG_ALIGN_RIGHT);
 			if (owner) {
 				// "C1" / "C2" badge: this row follows a CTRL knob
 				float bx = W - pad - 13.f, by = y + 1.5f;
@@ -1063,29 +1301,105 @@ struct Display : EditWidget {
 				text(vg, bx + 6.5f, y + rowH * 0.76f, string::f("C%d", owner), SCREEN, fs * 0.85f, NVG_ALIGN_CENTER);
 			}
 		}
+		// scroll bar
+		if (rows > shown) {
+			float barH = (H - top - 2.f);
+			float th = barH * shown / rows;
+			float ty = top + barH * scrollTop / rows;
+			nvgBeginPath(vg);
+			nvgRect(vg, W - 2.2f, ty, 1.4f, th);
+			nvgFillColor(vg, AMBER_DIM);
+			nvgFill(vg);
+		}
 		if (m->page == PAGE_MUTATE)
 			text(vg, pad, H - 3.f, string::f("Seed %08X", (unsigned)m->seed), CYAN, 8.f);
+	}
+
+	void drawLane(NVGcontext* vg, Metroplex* m, float W, float H, float pad) {
+		const Core& c = m->core;
+		int view = m->laneView;
+		int steps = Metroplex::laneViewSteps(view);
+		LaneInfo li = Metroplex::laneViewInfo(view);
+		bool bipolar = li.min < 0.f;
+		float top = LANE_TOP, bottom = H - LANE_BOTTOM;
+		float colW = (W - 2 * pad) / steps;
+		int playing = -1;
+		if (view < NUM_LANES * NUM_TRACKS)
+			playing = c.tracks[view / NUM_LANES].curStage;
+		else
+			playing = c.mods[view - NUM_LANES * NUM_TRACKS].pos;
+		float zeroY = bipolar ? top + (bottom - top) * (li.max / (li.max - li.min)) : bottom;
+		for (int i = 0; i < steps; i++) {
+			float v = m->params[Metroplex::laneViewParam(view, i)].getValue();
+			float a = (v - li.min) / (li.max - li.min);
+			float y = bottom - a * (bottom - top);
+			float x = pad + i * colW;
+			bool sel = (i == m->selected);
+			bool isDef = std::fabs(v - li.def) < 1e-4f;
+			NVGcolor col = (i == playing) ? CYAN : (isDef ? AMBER_DIM : AMBER);
+			nvgBeginPath(vg);
+			float y0 = std::min(y, zeroY), y1 = std::max(y, zeroY);
+			if (y1 - y0 < 1.f) {
+				y0 -= 0.5f;
+				y1 += 0.5f;
+			}
+			nvgRect(vg, x + 1.f, y0, colW - 2.f, y1 - y0);
+			nvgFillColor(vg, col);
+			nvgFill(vg);
+			if (sel) {
+				nvgBeginPath(vg);
+				nvgRect(vg, x + 0.5f, top - 2.5f, colW - 1.f, 1.4f);
+				nvgFillColor(vg, nvgRGB(0xff, 0xff, 0xff));
+				nvgFill(vg);
+			}
+		}
+		if (bipolar) {
+			nvgBeginPath(vg);
+			nvgMoveTo(vg, pad, zeroY);
+			nvgLineTo(vg, W - pad, zeroY);
+			nvgStrokeColor(vg, AMBER_DIM);
+			nvgStrokeWidth(vg, 0.5f);
+			nvgStroke(vg);
+		}
+		int sel = clamp(m->selected, 0, steps - 1);
+		float v = m->params[Metroplex::laneViewParam(view, sel)].getValue();
+		std::string vs;
+		int lane = view < NUM_LANES * NUM_TRACKS ? view % NUM_LANES : -1;
+		if (lane == L_RATCH) vs = string::f("x%d", (int)std::lround(v));
+		else if (lane == L_PROB) vs = string::f("%d%%", (int)std::lround(v));
+		else if (lane == L_ACCUM) vs = string::f("%+d deg", (int)std::lround(v));
+		else if (lane == L_GLEN) vs = std::lround(v) == 0 ? "track" : std::lround(v) >= 100 ? "tie" : string::f("%d%%", (int)std::lround(v));
+		else vs = string::f("%+.1f V", v);
+		text(vg, pad, H - 3.f, string::f("%s %d: %s", view < NUM_LANES * NUM_TRACKS ? "Stage" : "Step", sel + 1, vs.c_str()), AMBER, 8.5f);
+		text(vg, W - pad, H - 3.f, "LANE = next", AMBER_DIM, 7.5f, NVG_ALIGN_RIGHT);
 	}
 
 	void drawCtrl(NVGcontext* vg, Metroplex* m, int k, float W, float H, float pad) {
 		int d = m->ctrlDest(k);
 		const DestInfo& di = DESTS[d];
-		// destination row (always selected)
-		float y = 17.f, rowH = 12.f;
-		nvgBeginPath(vg);
-		nvgRect(vg, pad - 2.f, y, W - 2 * pad + 4.f, rowH);
-		nvgFillColor(vg, AMBER);
-		nvgFill(vg);
-		text(vg, pad, y + 9.3f, "Destination", SCREEN, 9.5f);
-		text(vg, W - pad, y + 9.3f, di.name, SCREEN, 9.5f, NVG_ALIGN_RIGHT);
+		float y = 17.f, rowH = 11.f;
+		const char* names[2] = {"Destination", "Track"};
+		std::string vals[2] = {di.name, TRACK_TARGET_NAMES[m->ctrlTrack(k)]};
+		for (int r = 0; r < 2; r++) {
+			bool sel = (m->selected == r);
+			float yy = y + r * rowH;
+			if (sel) {
+				nvgBeginPath(vg);
+				nvgRect(vg, pad - 2.f, yy, W - 2 * pad + 4.f, rowH);
+				nvgFillColor(vg, AMBER);
+				nvgFill(vg);
+			}
+			text(vg, pad, yy + 8.5f, names[r], sel ? SCREEN : AMBER, 9.f);
+			text(vg, W - pad, yy + 8.5f, vals[r], sel ? SCREEN : AMBER, 9.f, NVG_ALIGN_RIGHT);
+		}
 		// help text
-		nvgFontSize(vg, 7.5f);
+		nvgFontSize(vg, 7.f);
 		nvgFillColor(vg, AMBER_DIM);
 		nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
-		nvgTextBox(vg, pad, y + rowH + 3.f, W - 2 * pad, di.help, NULL);
+		nvgTextBox(vg, pad, y + 2 * rowH + 2.f, W - 2 * pad, di.help, NULL);
 		// gauge
 		float a = m->ctrlAmountNow(k);
-		float gy = H - 12.f, gw = W - 2 * pad - 60.f;
+		float gy = H - 10.f, gw = W - 2 * pad - 60.f;
 		nvgBeginPath(vg);
 		nvgRect(vg, pad, gy, gw, 5.f);
 		nvgStrokeColor(vg, AMBER_DIM);
@@ -1178,6 +1492,13 @@ struct GateButton : VCVLightButton<MediumSimpleLight<RedGreenBlueLight>> {
 
 using Toggle = VCVLightLatch<MediumSimpleLight<WhiteLight>>;
 
+// Track 2's playing stage: a small pink light beside each stage number.
+struct Track2Light : GrayModuleLightWidget {
+	Track2Light() {
+		addBaseColor(nvgRGB(0xe4, 0x6f, 0xc8));
+	}
+};
+
 // A wider pitch slider, easier to grab. Sizes match res/make_panel.py.
 struct WideSlider : app::SvgSlider {
 	WideSlider() {
@@ -1269,6 +1590,22 @@ struct MetroplexWidget : ModuleWidget {
 		int outs[4] = {Metroplex::CLOCK_OUTPUT, Metroplex::EOC_OUTPUT, Metroplex::GATE_OUTPUT, Metroplex::PITCH_OUTPUT};
 		for (int j = 0; j < 4; j++)
 			addOutput(createOutputCentered<DarkPJ301MPort>(mm2px(Vec(OUT_X[j], JACK_Y)), module, outs[j]));
+
+		// ---- 2.4.0 column
+		for (int b = 0; b < NUM_PAGE2_BUTTONS; b++) {
+			Vec p = mm2px(Vec(PAGE2_X[b % 3], PAGE2_Y[b / 3]));
+			addParam(createLightParamCentered<VCVLightButton<MediumSimpleLight<WhiteLight>>>(p, module,
+				Metroplex::PAGE2_PARAM + b, Metroplex::PAGE2_LIGHT + b));
+		}
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<BlueLight>>>(mm2px(Vec(LOOP_X, LOOP_Y)), module,
+			Metroplex::LOOP_PARAM, Metroplex::LOOP_LIGHT));
+		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(LOOP_IN_X, LOOP_Y)), module, Metroplex::LOOP_INPUT));
+		for (int i = 0; i < NUM_STAGES; i++)
+			addChild(createLightCentered<SmallLight<Track2Light>>(mm2px(Vec(STAGE_X0 + STAGE_DX * i + STAGE2_DX, NUM_Y)), module,
+				Metroplex::STAGE2_LIGHT + i));
+		int outs2[4] = {Metroplex::PITCH2_OUTPUT, Metroplex::GATE2_OUTPUT, Metroplex::OUTA_OUTPUT, Metroplex::OUTB_OUTPUT};
+		for (int j = 0; j < 4; j++)
+			addOutput(createOutputCentered<DarkPJ301MPort>(mm2px(Vec(OUT2_X[j], JACK_Y)), module, outs2[j]));
 	}
 
 	void appendContextMenu(Menu* menu) override {
@@ -1284,10 +1621,27 @@ struct MetroplexWidget : ModuleWidget {
 				EditWidget::appendPageMenu(sub, m, page);
 			}));
 		}
+		for (int b = 0; b < NUM_PAGE2_BUTTONS; b++) {
+			int page = PAGE_TRACK2 + b;
+			if (page == PAGE_LANE)
+				continue;
+			menu->addChild(createSubmenuItem(PAGE2_BUTTON_NAMES[b], "", [=](Menu* sub) {
+				EditWidget::appendPageMenu(sub, m, page);
+			}));
+		}
 		for (int k = 0; k < NUM_CTRLS; k++)
 			EditWidget::appendDestMenu(menu, m, k);
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuItem("New Mutate seed", "", [=]() { m->newSeed(); }));
+		menu->addChild(createMenuItem("Copy track 1 settings to track 2", "", [=]() {
+			const int* a = (const int*)&TRACK_FIELDS[0];
+			const int* b = (const int*)&TRACK_FIELDS[1];
+			for (int i = 0; i < (int)(sizeof(TrackFields) / sizeof(int)); i++)
+				m->paramQuantities[Metroplex::fieldParamId(b[i])]->setValue(m->params[Metroplex::fieldParamId(a[i])].getValue());
+			for (int l = 0; l < NUM_LANES; l++)
+				for (int i = 0; i < NUM_STAGES; i++)
+					m->paramQuantities[Metroplex::laneParamId(1, l, i)]->setValue(m->params[Metroplex::laneParamId(0, l, i)].getValue());
+		}));
 		menu->addChild(createMenuItem("Clear all snapshots", "", [=]() {
 			for (int j = 0; j < NUM_SNAPSHOTS; j++)
 				m->snapshots[j] = Snapshot();

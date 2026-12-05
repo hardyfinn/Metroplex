@@ -13,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FONT_BOLD = os.environ.get("PANEL_FONT_BOLD", "/usr/share/fonts/opentype/inter/Inter-Bold.otf")
 FONT_MED = os.environ.get("PANEL_FONT_MED", "/usr/share/fonts/opentype/inter/Inter-Medium.otf")
 
-W, H = 294.64, 128.5  # 58 HP
+W, H = 355.6, 128.5  # 70 HP (58 HP up to 2.3.0)
 
 import sys
 
@@ -44,6 +44,13 @@ JACK_Y = 120.2
 IN_X0, IN_DX = 12.0, 13.0  # 10 inputs
 OUT_X = [240.0, 252.0, 264.0, 276.0]
 MUTATE_X, SEED_X, SAVE_X, SNAP_X0, SNAP_DX = 145.0, 157.0, 168.0, 178.0, 7.2
+# 2.4.0 column
+X2 = 294.64
+PAGE2_X = [306.0, 324.0, 342.0]
+PAGE2_Y = [21.0, 35.0]
+LOOP_X, LOOP_Y, LOOP_IN_X = 312.0, 61.0, 336.0
+STAGE2_DX = 4.6
+OUT2_X = [305.0, 317.0, 329.0, 341.0]
 JACK_LABEL_Y = 115.3  # just above the jacks, so each label sits with its own jack
 FOOT_Y = 126.9
 
@@ -87,7 +94,7 @@ add(f'<rect width="{W}" height="{H}" fill="{BG}"/>')
 
 # title strip
 add(text("METROPLEX", 6.0, 9.0, 4.2, FONT_BOLD, AMBER, anchor="start", spacing=0.14))
-add(text("16-stage pulse sequencer", 50.0, 8.7, 2.6, FONT_MED, SOFT, anchor="start"))
+add(text("16-stage, 2-track pulse sequencer", 50.0, 8.7, 2.6, FONT_MED, SOFT, anchor="start"))
 add(text("Haer", W - 6.0, 8.8, 2.6, FONT_BOLD, INK, anchor="end", spacing=0.08))
 
 # display window
@@ -182,6 +189,30 @@ add(f'<rect x="{OUT_X[0] - 6.4}" y="113.0" width="{OUT_X[3] - OUT_X[0] + 12.8}" 
 for x, lab in zip(OUT_X, ["CLK", "EOC", "GATE", "PITCH"]):
     add(text(lab, x, JACK_LABEL_Y, 2.9, FONT_BOLD, OUT_TEXT))
 add(text("OUT", OUT_X[0] + (OUT_X[3] - OUT_X[0]) / 2, FOOT_Y, 2.1, FONT_MED, SOFT, spacing=0.1))
+
+# --- 2.4.0 column, right of stage 16
+line(X2 + 0.6, 12.0, X2 + 0.6, 110.0, BG_DARK, 0.5)
+page2_names = [["TRK 2", "LANE", "ACCUM"], ["LOOPY", "MOD", "OUT"]]
+for r in range(2):
+    for c in range(3):
+        add(text(page2_names[r][c], PAGE2_X[c], PAGE2_Y[r] - 4.4, 2.9, FONT_BOLD, INK, spacing=0.06))
+add(text("LANE again = next lane", PAGE2_X[1], 41.6, 2.2, FONT_MED, SOFT))
+# Loopy
+add(text("LOOPY", (LOOP_X + LOOP_IN_X) / 2, 51.6, 3.2, FONT_BOLD, AMBER, spacing=0.1))
+add(text("on", LOOP_X, LOOP_Y - 4.4, 2.6, FONT_BOLD, INK))
+add(text("gate in", LOOP_IN_X, LOOP_Y - 5.2, 2.6, FONT_BOLD, INK))
+add(text("range + pulses on the LOOPY page", (LOOP_X + LOOP_IN_X) / 2, LOOP_Y + 7.4, 2.1, FONT_MED, SOFT))
+# track 2 note
+tx = (X2 + W) / 2
+add(text("TRACK 2", tx, 80.0, 3.2, FONT_BOLD, CYAN, spacing=0.1))
+for k, ln in enumerate(["plays the same stages with", "its own order, length, clock,", "swing and lanes. A pink light", "by each stage number shows", "where track 2 is."]):
+    add(text(ln, tx, 85.2 + 3.3 * k, 2.2, FONT_MED, SOFT))
+# track 2 + OUT A/B jacks
+add(f'<rect x="{OUT2_X[0] - 6.4}" y="113.0" width="{OUT2_X[3] - OUT2_X[0] + 12.8}" height="14.8" rx="1.2" fill="{OUTBOX}"/>')
+for x, lab in zip(OUT2_X, ["PITCH", "GATE", "OUT A", "OUT B"]):
+    add(text(lab, x, JACK_LABEL_Y, 2.9, FONT_BOLD, OUT_TEXT))
+add(text("TRACK 2", (OUT2_X[0] + OUT2_X[1]) / 2, FOOT_Y, 2.1, FONT_MED, SOFT, spacing=0.1))
+add(text("ASSIGN", (OUT2_X[2] + OUT2_X[3]) / 2, FOOT_Y, 2.1, FONT_MED, SOFT, spacing=0.1))
 
 # --- wide pitch slider parts (keep sizes in step with WideSlider in src/Metroplex.cpp)
 SL_W, SL_H = 9.6, 26.0
