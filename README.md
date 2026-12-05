@@ -1,7 +1,8 @@
 # Metroplex
 
-A 16-stage pulse-count sequencer for VCV Rack 2, by Haer. Each stage has a pitch
-slider and a pulse count, and the stages share one sequence. It has
+A 16-stage, two-track pulse-count sequencer for VCV Rack 2, by Haer. Each
+stage has a pitch slider and a pulse count, and two tracks read the same
+stages, each in its own order and time. It has
 Mutate (a seeded, reversible way to vary the pattern), 8 snapshots, slides
 (including Acid), skips, scale quantising, a menu
 display, and four CTRL knobs that you can point at almost any setting.
@@ -14,7 +15,7 @@ Intellijel, and it shares no code with the Quo Vadis¿ plugin.
 
 ## Install (Apple Silicon Mac)
 
-1. Download `Metroplex-2.1.0-mac-arm64.vcvplugin` from the
+1. Download `Metroplex-2.4.0-mac-arm64.vcvplugin` from the
    [latest release](https://github.com/hardyfinn/metroplex/releases/tag/latest).
 2. In Rack, choose **Help → Open user folder**, then close Rack.
 3. Put the file, unopened, into the `plugins-mac-arm64` folder.
@@ -34,6 +35,43 @@ Intellijel, and it shares no code with the Quo Vadis¿ plugin.
 
 To sync with Live, patch a 16th-note clock (CV Tools through the disting NT)
 into **CLOCK** and Live's transport reset into **RESET**.
+
+## New in 2.4.0
+
+Everything new is off (or at its old value) until you change it, so a patch
+made with 2.3.0 plays exactly as before. A test (`test/golden_test.cpp`)
+plays thousands of random 2.3.0 patches through the old and new code and
+checks every output sample is the same. The panel is 12 HP wider (70 HP): the
+new column on the right has six more page buttons, Loopy and the track 2 and
+OUT A/B jacks.
+
+| Page | What's new |
+|---|---|
+| **CLOCK** | **Swing** (50% = straight, up to 78%), **Gate scale** (scales every gate, 10-200%), **Pulse count div** (/1-/8: groups the pulses of Multi stages into longer gates), **Gate stretch** (a Single gate's length is a share of the whole stage, not one pulse), **Hold ties** (a Hold gate runs into the next note with no gap). **Clock div** now goes to /64. |
+| **SEQ** | **Direction** (forward or reverse, for any order), **Pulses length** (Auto, or 1-64: the track starts again after that many pulses, whatever the stages, for polymeters), **Prob target** (Stage or Pulse), and a **Snapshot chain**: up to 8 links, each a snapshot played for a number of cycles. 13 more **play orders** after the old 8: Odd/Even, Jump by 2/3/4/5, Hopscotch, Arp 3 shift -1, Arp 4 shift -2, Arp 4 shift -1, Growing, Shrinking, Pedal point, Shuffle. |
+| **SCALE** | 33 more scales after the old 18 (the rest of the Metropolix modes, world scales, and 14 chord shapes), **Transpose** (+-60 semitones), **Slider dir** (inverted turns every slider upside down), **Rest pitch** (Hold keeps the last note's pitch through rests). |
+| **TRK 2** | Track 2: plays the same 16 stages with its own start, length, order, direction, pulses length, clock div, swing, gate length and scale, octave, transpose, slider dir, rest pitch and prob target. Out on the **PITCH**/**GATE** jacks under "TRACK 2". A pink light by each stage number shows where it is. |
+| **LANE** | Per-stage lanes, drawn as bars. Click or drag on the display to set a bar, or turn DATA for the selected stage. Press **LANE** again for the next lane: **RATCH** (1-8 ratchets in a pulse), **PROB** (0-100%), **ACCUM** (scale degrees added each time the stage plays), **CV** (+-5 V, for OUT A/B) and **GATE** (a gate length for that stage; 0 = the track's, 100 = tied) for track 1, then the same for track 2, then the four **MOD** lanes. Right-click the display to reset a lane, copy a step to all, or copy it to the other track. |
+| **ACCUM** | The accumulator for each track: **limits** + and - (1-28 degrees), **mode** (Stage: each stage keeps its own; Track: one total moves every stage), **order** (Wrap, Pendulum, Random, Hold), **polarity**, **reset** (Manual, Auto = also at Pulses length, or only from a CTRL/MOD) and **step on** (Stage, Pulse or Ratchet). |
+| **LOOPY** | Loopy loops a stretch of stages while the **LOOPY on** button is lit or the **gate in** is high, then drops back where the sequence would have been. **Loop from** (the playing stage, or 1-16), **Loop to** (the same stage, or 1-16), **Loop pulses** (Auto, or 1-64), **Loop target** (track 1, 2 or both). |
+| **MOD** | Four MOD lanes, 8 steps each (+-5 V, set on the LANE page). Each has a **destination** (any CTRL destination), **track**, **length**, **order** (forward, reverse, pendulum, random), **div** (clock pulses per step) and **shape** (step or ramp). On a direct setting a MOD lane adds to the menu value (+-5 V = the whole range). |
+| **OUT** | **OUT A** and **OUT B** sources: CV lane 1 or 2, MOD 1-4, first/last pulse and new stage of either track, clock 2, end of cycle 2, reset, run, root, slider 1 or 2 (0-5 V), CTRL 1, Loopy on, accumulator 1. Also each track's **CV lane type** (Step, sRamp, pRamp, Gate). |
+
+**CTRL knobs** can now aim at track 1, track 2 or both (the second row of the
+CTRL page, or right-click the knob), and have new destinations: Swing, Gate
+scale, Pulse count div, Pulses length, Direction, Root, Play order (all 21),
+Scale (all 51), Accum mode/polarity/order, Prob +-, Ratchet +-, Loopy offset,
+and gates (the right half of the knob is on): Skip invert, Slider invert,
+Slide (all), Reset, Mute, Loopy, Accum reset, Accum invert, Track swap. The
+old "Play order", "Scale" and "Clock div" destinations still cover the old
+8 orders, 18 scales and /1-/16, so patches that use them behave as before.
+
+Kept as they were (on purpose): Hold gates retrigger unless Hold ties is on;
+Diverge plays the manual's reverse (Direction = Reverse gives the manual's
+forward); rest stages update the pitch unless Rest pitch is Hold; 10 V gates;
+16 stages; Mutate in place of the hardware's randomise. Snapshots now also
+keep track 2's window and the lanes; snapshots saved by 2.3.0 leave those
+alone when recalled.
 
 ## Stage controls (one column per stage)
 
@@ -165,6 +203,9 @@ destination add together.
 | **EOC** out | A trigger each time the sequence starts a new cycle. |
 | **GATE** out | 10 V gates. |
 | **PITCH** out | 1 V/oct, 0 V = C4. |
+| **LOOPY gate in** | High (over 1 V) = Loopy on. |
+| **TRACK 2 PITCH / GATE** out | Track 2's pitch (1 V/oct) and 10 V gates. |
+| **OUT A / OUT B** | Whatever the OUT page picks (CV lanes, MOD lanes, triggers, slider, CTRL 1...). |
 
 ## Ideas to try
 
@@ -191,12 +232,16 @@ GitHub Actions builds the Mac Apple Silicon plugin on every push to `main` and
 puts it on the [latest release](https://github.com/hardyfinn/metroplex/releases/tag/latest).
 
 ```sh
-c++ -std=c++11 -O2 -o test/engine_test test/engine_test.cpp && test/engine_test   # engine tests
+c++ -std=c++11 -O2 -o test/engine_test test/engine_test.cpp && test/engine_test        # engine tests
+c++ -std=c++11 -O2 -o test/features_test test/features_test.cpp && test/features_test  # 2.4.0 features
+c++ -std=c++11 -O2 -o test/golden_test test/golden_test.cpp && test/golden_test 60   # plays like 2.3.0
 python3 res/make_panel.py                                                         # redraw the panel (needs fonttools)
 make dist RACK_DIR=/path/to/Rack-SDK                                              # build the plugin
 ```
 
-The sequencer engine (`src/Engine.hpp`) and the menus and CTRL routing
-(`src/Program.hpp`) have no VCV code in them, so the tests run on their own.
+The sequencer engine (`src/Engine.hpp`), the menus and CTRL routing
+(`src/Program.hpp`) and the per-sample core for both tracks (`src/Core.hpp`)
+have no VCV code in them, so the tests run on their own. `test/legacy/` keeps
+2.3.0's headers for the match test.
 
 Licence: GPL-3.0-or-later.

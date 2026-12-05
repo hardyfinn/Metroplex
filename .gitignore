@@ -4,3 +4,6 @@ plugin.so
 plugin.dylib
 plugin.dll
 test/engine_test
+test/features_test
+test/golden_test
+res/__pycache__/
